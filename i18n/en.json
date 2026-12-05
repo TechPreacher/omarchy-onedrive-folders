@@ -1,0 +1,12 @@
+{
+  "title": "OneDrive Folders",
+  "loading": "Loading folders…",
+  "syncing": "OneDrive is syncing. Changes unlock when it is done.",
+  "synced": { "one": "%1 of %2 folder synced", "other": "%1 of %2 folders synced" },
+  "willSync": "will sync",
+  "willRemove": "local files will be deleted",
+  "apply": "Apply changes",
+  "confirm": { "one": "Delete local files of %1 folder? Press again to confirm", "other": "Delete local files of %1 folders? Press again to confirm" },
+  "keepOne": "At least one folder must stay synced.",
+  "refresh": "Refresh"
+}

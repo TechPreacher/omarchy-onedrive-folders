@@ -1,0 +1,10 @@
+name: test
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n onedrive-folders
+      - run: jq -e . manifest.json i18n/en.json
+      - run: ./test.sh

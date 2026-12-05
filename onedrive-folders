@@ -1,0 +1,135 @@
+#!/bin/bash
+# Backend for the OneDrive Folders panel. Works with the abraunegg `onedrive`
+# client and its sync_list.
+#
+#   onedrive-folders list                         JSON for the panel
+#   onedrive-folders apply [--add N]... [--remove N]...   start a detached apply
+#   onedrive-folders rewrite [--add N]... [--remove N]... sync_list filter, stdin to stdout
+set -euo pipefail
+
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/onedrive"
+LIST="$CONF/sync_list"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/onedrive-folders"
+UNIT=onedrive-folders-apply
+# The onedrive client's own public application id, the one its refresh token belongs to.
+CLIENT_ID=d50ca740-c83f-4d1b-b616-12c519384f0c
+
+die() { echo "$*" >&2; exit 1; }
+
+# Names come from the network and from the panel, and end up in sync_list and in rm.
+valid_name() {
+  [[ -n $1 && $1 != . && $1 != .. && $1 != *[/$'\n'$'\r'\\\*\?\!]* && ${#1} -le 255 ]]
+}
+
+# A manual or detached onedrive run (anything but the --monitor service) owns the database.
+busy() { pgrep -a -x onedrive | grep -qv -- '--monitor'; }
+
+# Root folder a sync_list line belongs to, empty for comments, exclusions and wildcards.
+root_of() {
+  local line=${1#/}
+  [[ $1 == [\!\#\;-]* ]] && return
+  line=${line%%/*}
+  [[ $line == *[\*\?]* ]] || printf '%s' "$line"
+}
+
+parse_changes() {
+  ADD=() REMOVE=()
+  while (($#)); do
+    case $1 in
+      --add) valid_name "${2-}" || die "Invalid folder name"; ADD+=("$2"); shift 2 ;;
+      --remove) valid_name "${2-}" || die "Invalid folder name"; REMOVE+=("$2"); shift 2 ;;
+      *) die "Unknown argument: $1" ;;
+    esac
+  done
+  ((${#ADD[@]} + ${#REMOVE[@]})) || die "Nothing to change"
+}
+
+# Drops every line of a removed folder, keeps the rest untouched, appends added folders.
+rewrite() {
+  local line root name have=$'\n'
+  while IFS= read -r line || [[ -n $line ]]; do
+    root=$(root_of "$line")
+    for name in "${REMOVE[@]}"; do [[ $root == "$name" ]] && continue 2; done
+    printf '%s\n' "$line"
+    [[ -n $root ]] && have+="$root"$'\n'
+  done
+  for name in "${ADD[@]}"; do
+    [[ $have == *$'\n'"$name"$'\n'* ]] || printf '/%s\n' "$name"
+  done
+}
+
+cmd_list() {
+  local token json synced last=""
+  [[ -r $CONF/refresh_token ]] || die "OneDrive is not signed in. Run: onedrive"
+  # The refresh token goes from its file straight to Microsoft's login endpoint, never through argv.
+  token=$(curl -sS --fail-with-body --max-time 20 --max-filesize 65536 \
+    https://login.microsoftonline.com/common/oauth2/v2.0/token \
+    -d client_id="$CLIENT_ID" -d grant_type=refresh_token \
+    --data-urlencode "refresh_token@$CONF/refresh_token" | jq -er .access_token) ||
+    die "Could not sign in to OneDrive"
+  # shortcut: one page of 999 root items, follow @odata.nextLink if a root ever holds more
+  json=$(curl -sS --fail --max-time 20 --max-filesize 2097152 -K - <<<"header = \"Authorization: Bearer $token\"
+url = \"https://graph.microsoft.com/v1.0/me/drive/root/children?\$select=name,folder,remoteItem&\$top=999\"") ||
+    die "Could not list OneDrive folders"
+  synced=$(while IFS= read -r line || [[ -n $line ]]; do root_of "$line"; echo; done <"$LIST" 2>/dev/null | jq -Rn '[inputs | select(. != "")]')
+  # The file is written when an apply starts and removed when it succeeds, so it only means failure once nothing runs.
+  ! busy && ! systemctl --user is-active --quiet "$UNIT" && [[ -r $STATE/error ]] && last=$(head -c 500 "$STATE/error")
+  jq -c --argjson synced "$synced" --arg error "$last" --argjson busy "$(busy && echo true || echo false)" '
+    {busy: $busy, error: $error, folders: [
+      .value[] | select(.folder or .remoteItem.folder) | .name
+      | select(type == "string" and length > 0 and length <= 255 and (test("[/\\\\*?!\n\r]") | not))
+      | {name: ., synced: (. as $n | $synced | index($n) != null)}
+    ] | sort_by(.name | ascii_downcase)}' <<<"$json"
+}
+
+cmd_apply() {
+  parse_changes "$@"
+  busy && die "OneDrive is already syncing. Try again when it is done."
+  systemd-run --user --quiet --collect --unit="$UNIT" -- "$(realpath "$0")" run "$@"
+}
+
+cmd_run() {
+  parse_changes "$@"
+  mkdir -p "$STATE"
+  echo "The last change did not finish. See: journalctl --user -u $UNIT" >"$STATE/error"
+  busy && die "OneDrive is already syncing"
+
+  local sync_dir name dir restart=false
+  sync_dir=$(onedrive --display-config | sed -n "s/^Config option 'sync_dir' *= *//p")
+  sync_dir=$(realpath -e "${sync_dir/#\~/$HOME}")
+  [[ -d $sync_dir && $sync_dir != / && $sync_dir != "$HOME" ]] || die "Unexpected sync_dir: $sync_dir"
+
+  if systemctl --user is-active --quiet onedrive.service; then
+    restart=true
+    systemctl --user stop onedrive.service
+    trap 'systemctl --user start onedrive.service' EXIT
+  fi
+
+  # Upload anything still pending in a folder before its local copy goes away.
+  for name in "${REMOVE[@]}"; do
+    [[ -d $sync_dir/$name ]] && onedrive --sync --single-directory "$name"
+  done
+
+  rewrite <"$LIST" >"$LIST.new"
+  # An empty sync_list turns selective sync off and downloads the whole account.
+  grep -q '[^[:space:]]' "$LIST.new" || { rm -f "$LIST.new"; die "Refusing to leave sync_list empty"; }
+  cp -p "$LIST" "$LIST.prev"
+  mv "$LIST.new" "$LIST"
+
+  onedrive --sync --resync --resync-auth
+
+  # Only now, with the folders out of sync_list and the service stopped, a local delete stays local.
+  for name in "${REMOVE[@]}"; do
+    dir=$sync_dir/$name
+    [[ -d $dir && ! -L $dir && $(realpath -e "$dir") == "$sync_dir/$name" ]] && rm -rf -- "$dir"
+  done
+  rm -f "$STATE/error"
+}
+
+case ${1-} in
+  list) cmd_list ;;
+  apply) shift; cmd_apply "$@" ;;
+  run) shift; cmd_run "$@" ;;
+  rewrite) shift; parse_changes "$@"; rewrite ;;
+  *) die "Usage: onedrive-folders list | apply [--add NAME]... [--remove NAME]..." ;;
+esac

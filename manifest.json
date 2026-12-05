@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "techpreacher.onedrive-folders",
+  "name": "OneDrive Folders",
+  "version": "1.0.0",
+  "author": "TechPreacher",
+  "license": "MIT",
+  "description": "Choose which OneDrive root folders sync to this computer.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "OneDrive Folders",
+    "description": "Lists the root folders of your OneDrive and lets you check the ones to sync locally.",
+    "category": "Status",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
