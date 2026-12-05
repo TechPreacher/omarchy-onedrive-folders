@@ -2,7 +2,7 @@
 
 An [Omarchy](https://omarchy.org/) shell plugin that lets you choose which root folders of your OneDrive sync to this computer.
 
-![The OneDrive Folders panel listing root folders with checkboxes](preview.png)
+![An Omarchy desktop with the OneDrive Folders panel open under its cloud icon in the bar](preview-fullscreen.jpg)
 
 Click the cloud icon in the bar to open a panel listing every root folder in your OneDrive account. Folders that sync locally are checked. Check a folder to start syncing it, uncheck one to stop syncing it and delete its local copy.
 
@@ -28,6 +28,8 @@ Update later with `omarchy plugin update techpreacher.onedrive-folders`.
 Remove it with `omarchy plugin remove techpreacher.onedrive-folders`. Your `sync_list` and synced files stay as they are.
 
 ## Use
+
+![The OneDrive Folders panel listing root folders with checkboxes](preview.png)
 
 1. Click the cloud icon. The folder list loads each time the panel opens.
 2. Click folders to check or uncheck them. Changed rows are tagged "will sync" or "local files will be deleted".
